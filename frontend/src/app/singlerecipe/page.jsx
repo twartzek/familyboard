@@ -36,6 +36,73 @@ function buildIngredients(ingredients) {
   return ingredientsList;
 }
 
+// Nutrition values: [key, label, unit, name/slug pattern]
+const NUTRIENTS = [
+  ['energy', 'Energie', 'kcal', /calor|kalorie|energ/i],
+  ['carbs', 'Kohlenhydrate', 'g', /carbohydrat|kohlenhydrat/i],
+  ['protein', 'Protein', 'g', /protein|eiwei/i],
+  ['fiber', 'Ballaststoffe', 'g', /fib(er|re)|ballast/i],
+  ['fat', 'Fett', 'g', /^(property-)?fat|^fett/i],
+];
+
+function matchNutrient(name, slug) {
+  const n = NUTRIENTS.find(
+    ([, , , re]) => re.test(slug || '') || re.test(name || ''),
+  );
+  return n ? n[0] : null;
+}
+
+// Total weight of the recipe in grams, only if every ingredient with an amount has a weight/volume unit
+function recipeWeight(rawIngredients) {
+  const factors = { g: 1, gramm: 1, kg: 1000, ml: 1, l: 1000, liter: 1000 };
+  let total = 0;
+  for (const ing of rawIngredients) {
+    if (!ing.food || ing.is_header || !ing.amount) continue;
+    const f = factors[(ing.unit?.name || '').trim().toLowerCase()];
+    if (!f) return null;
+    total += ing.amount * f;
+  }
+  return total > 0 ? total : null;
+}
+
+function buildNutrition(data, rawIngredients) {
+  const servings = Math.max(1, data.servings || 1);
+  const perServing = {};
+
+  // 1. Recipe properties (Tandoor stores them per serving)
+  for (const p of data.properties || []) {
+    const key = matchNutrient(
+      p.property_type?.name,
+      p.property_type?.open_data_slug,
+    );
+    if (key && p.property_amount != null) perServing[key] = p.property_amount;
+  }
+
+  // 2. Fallback: values computed from the ingredients (total for the recipe), only if complete
+  if (Object.keys(perServing).length === 0 && data.food_properties) {
+    for (const fp of Object.values(data.food_properties)) {
+      const key = matchNutrient(fp.name, fp.open_data_slug);
+      if (key && !fp.missing_value && fp.total_value != null)
+        perServing[key] = fp.total_value / servings;
+    }
+  }
+
+  if (!Object.values(perServing).some(v => v)) return null;
+
+  const weight = recipeWeight(rawIngredients);
+  const servingWeight = weight ? weight / servings : null;
+
+  return NUTRIENTS.map(([key, label, unit]) => {
+    const v = perServing[key];
+    return {
+      label,
+      unit,
+      perServing: v ?? null,
+      per100g: v != null && servingWeight ? (v * 100) / servingWeight : null,
+    };
+  });
+}
+
 function buildInstruction(instruction) {
   let instructionsList = instruction.split('\n');
   instructionsList = instructionsList.filter(line => line !== '');
@@ -89,7 +156,9 @@ function Recipe() {
     return data.steps.reduce((acc, step) => acc + '\n' + step.instruction, '');
   }
 
-  const ingredients = buildIngredients(mergeIngredients(data));
+  const rawIngredients = mergeIngredients(data);
+  const ingredients = buildIngredients(rawIngredients);
+  const nutrition = buildNutrition(data, rawIngredients);
   const instrList = buildInstruction(mergeInstructions(data)); //data.steps[0].instruction
 
   return (
@@ -110,6 +179,7 @@ function Recipe() {
           <IngredientsToTable
             ingredients={ingredients}
             initServings={Math.max(1, data.servings)}
+            nutrition={nutrition}
           />
           <div className="p-8 font-[family-name:var(--font-fredericka)] text-3xl font-bold text-slate-500">
             Zubereitung
@@ -161,7 +231,54 @@ export default function Page() {
   );
 }
 
-function IngredientsToTable({ ingredients, initServings }) {
+function NutritionTable({ nutrition }) {
+  const fmt = (v, unit) =>
+    v == null
+      ? '–'
+      : v.toLocaleString('de-DE', {
+          maximumFractionDigits: unit === 'kcal' ? 0 : 1,
+        }) +
+        ' ' +
+        unit;
+  const show100g = nutrition.some(n => n.per100g != null);
+
+  return (
+    <div className="mr-8 shrink-0 text-xl">
+      <div className="pb-2 text-left text-slate-400">Nährwerte</div>
+      <table>
+        <thead>
+          <tr className="border-b border-solid border-slate-400 text-base text-slate-400">
+            <th></th>
+            {show100g && (
+              <th className="pl-6 text-right font-normal">je 100 g</th>
+            )}
+            <th className="pl-6 text-right font-normal">je Portion</th>
+          </tr>
+        </thead>
+        <tbody>
+          {nutrition.map(n => (
+            <tr
+              key={n.label}
+              className="border-b border-solid border-slate-400"
+            >
+              <td className="text-left text-slate-100">{n.label}</td>
+              {show100g && (
+                <td className="pl-6 text-right text-slate-100">
+                  {fmt(n.per100g, n.unit)}
+                </td>
+              )}
+              <td className="pl-6 text-right text-slate-100">
+                {fmt(n.perServing, n.unit)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function IngredientsToTable({ ingredients, initServings, nutrition }) {
   const [servings, setServings] = useState(initServings);
 
   const handleIncrease = () => {
@@ -194,7 +311,7 @@ function IngredientsToTable({ ingredients, initServings }) {
         </div>
       </div>
 
-      <div className="pl-8">
+      <div className="flex items-start justify-between gap-8 pl-8">
         <table className="w-3/5 text-2xl">
           <tbody>
             {ingredients ? (
@@ -226,6 +343,7 @@ function IngredientsToTable({ ingredients, initServings }) {
             )}
           </tbody>
         </table>
+        {nutrition && <NutritionTable nutrition={nutrition} />}
       </div>
     </div>
   );
