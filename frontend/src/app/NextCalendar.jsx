@@ -15,7 +15,11 @@ import { createCurrentTimePlugin } from '@schedule-x/current-time';
 import useSWR from 'swr';
 import '@schedule-x/theme-default/dist/index.css';
 import { useRouter } from 'next/navigation';
-import { bgevents } from '@/components/backgroundevents';
+import {
+  cachedSchoolHolidays,
+  fetchSchoolHolidays,
+  schoolHolidaysUrl,
+} from '@/components/backgroundevents';
 
 const schedule = require('node-schedule');
 
@@ -54,11 +58,17 @@ function Calendar({ onCalRangeUpdate }) {
     refreshInterval: 30000,
   });
 
+  // Fetch school holidays (Schulferien), refreshed once a day
+  const { data: holidays } = useSWR(schoolHolidaysUrl(), fetchSchoolHolidays, {
+    refreshInterval: 24 * 60 * 60 * 1000,
+    revalidateOnFocus: false,
+  });
+
   // Build Calendar
   const calendar = useNextCalendarApp(
     {
       defaultView: viewWeek.name,
-      backgroundEvents: bgevents,
+      backgroundEvents: cachedSchoolHolidays(),
       dayBoundaries: {
         start: '06:00',
         end: '23:00',
@@ -87,6 +97,10 @@ function Calendar({ onCalRangeUpdate }) {
     },
     plugins,
   );
+
+  if (holidays && calendar) {
+    calendar.eventsService.setBackgroundEvents(holidays);
+  }
 
   if (isLoading)
     return (

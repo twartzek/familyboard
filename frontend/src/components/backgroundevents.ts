@@ -1,50 +1,67 @@
-export const bgevents = [
-    {title: "Winterferien",
-        start: "2025-12-22",
-        end: "2026-01-06",
-        style:{
-            backgroundColor: "#F5F5F5",
-            opacity: 0.1,
-        }
-    },
-        {title: "Osterferien",
-        start: "2026-03-30",
-        end: "2026-04-11",
-        style:{
-            backgroundColor: "#F5F5F5",
-            opacity: 0.1,
-        }
-    },
-            {title: "Pfingsten",
-        start: "2026-05-25",
-        end: "2026-05-26",
-        style:{
-            backgroundColor: "#F5F5F5",
-            opacity: 0.1,
-        }
-    },
-            {title: "Sommerferien",
-        start: "2026-07-20",
-        end: "2026-09-01",
-        style:{
-            backgroundColor: "#F5F5F5",
-            opacity: 0.1,
-        }
-    },
-            {title: "Herbstferien",
-        start: "2026-10-17",
-        end: "2026-10-31",
-        style:{
-            backgroundColor: "#F5F5F5",
-            opacity: 0.1,
-        }
-    },
-            {title: "Weihnachtsferien",
-        start: "2026-12-23",
-        end: "2027-01-06",
-        style:{
-            backgroundColor: "#F5F5F5",
-            opacity: 0.1,
-        }
-    }
-];
+// Schulferien werden von der OpenHolidays API (https://openholidaysapi.org) geladen
+// und als Hintergrund-Events im Kalender angezeigt.
+
+const SUBDIVISION = process.env.NEXT_PUBLIC_HOLIDAY_SUBDIVISION || 'DE-NW';
+const CACHE_KEY = `familyboard-schoolholidays-${SUBDIVISION}`;
+
+const style = {
+  backgroundColor: '#F5F5F5',
+  opacity: 0.1,
+};
+
+type BackgroundEvent = {
+  title: string;
+  start: string;
+  end: string;
+  style: typeof style;
+};
+
+type OpenHolidaysEntry = {
+  startDate: string;
+  endDate: string;
+  name: { language: string; text: string }[];
+};
+
+// Vorjahr bis übernächstes Jahr, damit beim Blättern im Kalender genug Daten da sind
+export function schoolHolidaysUrl(): string {
+  const year = new Date().getFullYear();
+  const params = new URLSearchParams({
+    countryIsoCode: 'DE',
+    subdivisionCode: SUBDIVISION,
+    languageIsoCode: 'DE',
+    validFrom: `${year - 1}-01-01`,
+    validTo: `${year + 1}-12-31`,
+  });
+  return `https://openholidaysapi.org/SchoolHolidays?${params}`;
+}
+
+function toBackgroundEvents(entries: OpenHolidaysEntry[]): BackgroundEvent[] {
+  return entries.map(entry => ({
+    title:
+      entry.name.find(n => n.language === 'DE')?.text ??
+      entry.name[0]?.text ??
+      'Ferien',
+    start: entry.startDate,
+    end: entry.endDate,
+    style,
+  }));
+}
+
+export function cachedSchoolHolidays(): BackgroundEvent[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    return JSON.parse(localStorage.getItem(CACHE_KEY) ?? '[]');
+  } catch {
+    return [];
+  }
+}
+
+// Lädt die Ferien; bei Erfolg wird das Ergebnis im localStorage gecacht,
+// damit der Kalender auch ohne Internet die zuletzt bekannten Ferien zeigt.
+export async function fetchSchoolHolidays(url: string): Promise<BackgroundEvent[]> {
+  const res = await fetch(url, { headers: { accept: 'application/json' } });
+  if (!res.ok) throw new Error(`OpenHolidays API: ${res.status}`);
+  const events = toBackgroundEvents(await res.json());
+  localStorage.setItem(CACHE_KEY, JSON.stringify(events));
+  return events;
+}
