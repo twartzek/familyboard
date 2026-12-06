@@ -52,20 +52,97 @@ function matchNutrient(name, slug) {
   return n ? n[0] : null;
 }
 
-// Total weight of the recipe in grams, only if every ingredient with an amount has a weight/volume unit
-function recipeWeight(rawIngredients) {
-  const factors = { g: 1, gramm: 1, kg: 1000, ml: 1, l: 1000, liter: 1000 };
+// Standard units: grams (weight) or millilitres (volume) per unit,
+// keyed by Tandoor's base_unit or the (lower-case) unit name
+const STANDARD_UNITS = {
+  g: ['g', 1],
+  gram: ['g', 1],
+  gramm: ['g', 1],
+  mg: ['g', 0.001],
+  kg: ['g', 1000],
+  kilogram: ['g', 1000],
+  ounce: ['g', 28.3495],
+  oz: ['g', 28.3495],
+  pound: ['g', 453.592],
+  lb: ['g', 453.592],
+  ml: ['ml', 1],
+  milliliter: ['ml', 1],
+  cl: ['ml', 10],
+  dl: ['ml', 100],
+  l: ['ml', 1000],
+  liter: ['ml', 1000],
+  litre: ['ml', 1000],
+  tbsp: ['ml', 14.787],
+  el: ['ml', 14.787],
+  esslöffel: ['ml', 14.787],
+  tsp: ['ml', 4.929],
+  tl: ['ml', 4.929],
+  teelöffel: ['ml', 4.929],
+  cup: ['ml', 236.588],
+  fluid_ounce: ['ml', 29.5735],
+  'fl oz': ['ml', 29.5735],
+  pint: ['ml', 473.176],
+  quart: ['ml', 946.353],
+  gallon: ['ml', 3785.41],
+};
+
+// Maps a unit and amount to a graph node: 'g', 'ml' or the unit id for non-standard units
+function toNode(unit, amount) {
+  const std =
+    STANDARD_UNITS[(unit.base_unit || '').trim().toLowerCase()] ||
+    STANDARD_UNITS[(unit.name || '').trim().toLowerCase()];
+  return std
+    ? { node: std[0], amount: amount * std[1] }
+    : { node: 'u' + unit.id, amount };
+}
+
+// Converts an ingredient amount to grams, using Tandoor's unit conversions
+// (food specific and global). Volumes without a conversion count as 1 g/ml.
+function ingredientGrams(ing, conversions) {
+  if (!ing.unit) return null;
+  const start = toNode(ing.unit, ing.amount);
+
+  const edges = {};
+  const addEdge = (from, to) =>
+    (edges[from.node] ||= []).push({
+      to: to.node,
+      factor: to.amount / from.amount,
+    });
+  for (const c of conversions) {
+    if (c.food && c.food.id !== ing.food.id) continue;
+    if (!c.base_amount || !c.converted_amount) continue;
+    const a = toNode(c.base_unit, c.base_amount);
+    const b = toNode(c.converted_unit, c.converted_amount);
+    addEdge(a, b);
+    addEdge(b, a);
+  }
+
+  const found = { [start.node]: start.amount };
+  const queue = [start.node];
+  while (queue.length && found.g == null) {
+    const node = queue.shift();
+    for (const e of edges[node] || []) {
+      if (found[e.to] != null) continue;
+      found[e.to] = found[node] * e.factor;
+      queue.push(e.to);
+    }
+  }
+  return found.g ?? found.ml ?? null;
+}
+
+// Total weight of the recipe in grams, only if every ingredient with an amount can be converted
+function recipeWeight(rawIngredients, conversions) {
   let total = 0;
   for (const ing of rawIngredients) {
-    if (!ing.food || ing.is_header || !ing.amount) continue;
-    const f = factors[(ing.unit?.name || '').trim().toLowerCase()];
-    if (!f) return null;
-    total += ing.amount * f;
+    if (!ing.food || ing.is_header || ing.no_amount || !ing.amount) continue;
+    const grams = ingredientGrams(ing, conversions);
+    if (grams == null) return null;
+    total += grams;
   }
   return total > 0 ? total : null;
 }
 
-function buildNutrition(data, rawIngredients) {
+function buildNutrition(data, rawIngredients, conversions) {
   const servings = Math.max(1, data.servings || 1);
   const perServing = {};
 
@@ -89,7 +166,7 @@ function buildNutrition(data, rawIngredients) {
 
   if (!Object.values(perServing).some(v => v)) return null;
 
-  const weight = recipeWeight(rawIngredients);
+  const weight = recipeWeight(rawIngredients, conversions);
   const servingWeight = weight ? weight / servings : null;
 
   return NUTRIENTS.map(([key, label, unit]) => {
@@ -115,6 +192,10 @@ function Recipe() {
 
   const url = 'http://127.0.0.1:3006/api/v1/recipe/?id=' + id;
   const { data, error, isLoading } = useSWR(url, fetcher);
+  const { data: conversions } = useSWR(
+    'http://127.0.0.1:3006/api/v1/unitconversions',
+    fetcher,
+  );
 
   if (isLoading)
     return (
@@ -158,7 +239,11 @@ function Recipe() {
 
   const rawIngredients = mergeIngredients(data);
   const ingredients = buildIngredients(rawIngredients);
-  const nutrition = buildNutrition(data, rawIngredients);
+  const nutrition = buildNutrition(
+    data,
+    rawIngredients,
+    Array.isArray(conversions) ? conversions : [],
+  );
   const instrList = buildInstruction(mergeInstructions(data)); //data.steps[0].instruction
 
   return (

@@ -36,6 +36,27 @@ func configFileName() string {
 	return "backend-config.yaml"
 }
 
+type ConversionUnit struct {
+	ID       int     `json:"id"`
+	Name     string  `json:"name"`
+	BaseUnit *string `json:"base_unit"`
+}
+
+type UnitConversion struct {
+	BaseAmount      float64        `json:"base_amount"`
+	BaseUnit        ConversionUnit `json:"base_unit"`
+	ConvertedAmount float64        `json:"converted_amount"`
+	ConvertedUnit   ConversionUnit `json:"converted_unit"`
+	Food            *struct {
+		ID int `json:"id"`
+	} `json:"food"`
+}
+
+type UnitConversions struct {
+	Next    *string          `json:"next"`
+	Results []UnitConversion `json:"results"`
+}
+
 type Recipes struct {
 	Count    int     `json:"count"`
 	Next     *string `json:"next,omitempty"`
@@ -276,6 +297,33 @@ func main() {
 		allRecipes.Count = len(allRecipes.Results)
 		return c.JSON(allRecipes)
 
+	})
+
+	// Get all unit conversions (used to compute the recipe weight for nutrition per 100 g)
+	v1.Get("/unitconversions", func(c *fiber.Ctx) error {
+		url := "http://" + config.String("tandoor.ip") + ":" + config.String("tandoor.port") + "/api/unit-conversion/?page_size=100"
+		bearerToken := config.String("tandoor.bearertoken")
+
+		all := []UnitConversion{}
+		for url != "" {
+			jsonString, err := fetchJSONWithBearerToken(url, bearerToken)
+			if err != nil {
+				log.Println(err)
+				return err
+			}
+			var page UnitConversions
+			if err := json.Unmarshal(jsonString, &page); err != nil {
+				log.Println(err)
+				return err
+			}
+			all = append(all, page.Results...)
+			url = ""
+			if page.Next != nil {
+				url = *page.Next
+			}
+		}
+
+		return c.JSON(all)
 	})
 
 	// Get all events for calendar
